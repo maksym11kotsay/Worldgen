@@ -92,41 +92,15 @@ def test_elementary_and_forest_fire_rules() -> None:
     fire_grid = Grid((6, 6), boundary="wall")
     fire_grid.cells.fill(1)
     fire_grid.cells[3, 3] = 2
-    rule = ForestFireRule(growth_prob=0.1, lightning_prob=0.0, spread_prob=1.0, seed=123)
+    rule = ForestFireRule(
+        growth_prob=0.1,
+        lightning_prob=0.0,
+        spread_prob=1.0,
+        seed=123,
+    )
     next_fire = rule.step(fire_grid)
     assert next_fire.shape == (6, 6)
     assert int(next_fire.cells[3, 3]) == 3
-
-
-def test_climate_fields_monotonicity_and_biomes() -> None:
-    """Verify temperature monotonicity with elevation and biome classification contract."""
-    # Single row removes latitudinal variation so elevation effect is isolated.
-    heights = np.linspace(0.0, 0.9, 10, dtype=np.float64).reshape(1, 10)
-    temps = temperature_field(
-        heights,
-        latitude_weight=0.0,
-        altitude_weight=0.8,
-        noise_amplitude=0.0,
-        seed=42,
-    )
-    assert temps.shape == (1, 10)
-    assert temps.dtype == np.float64
-    assert np.all((temps >= 0.0) & (temps <= 1.0))
-    assert np.all(np.diff(temps[0]) <= 0.0)
-
-    water = np.zeros((1, 10), dtype=bool)
-    water[0, 0] = True
-    moist = moisture_field(heights, water, seed=42)
-    assert moist.shape == (1, 10)
-    assert moist.dtype == np.float64
-    assert np.all((moist >= 0.0) & (moist <= 1.0))
-
-    biomes = classify_biomes(heights, temps, moist, water)
-    assert biomes.shape == (1, 10)
-    assert np.issubdtype(biomes.dtype, np.integer)
-    assert int(biomes[0, 0]) == 0
-    assert BIOME_LEGEND[0] == "ocean"
-    assert set(np.unique(biomes)).issubset(set(BIOME_LEGEND.keys()))
 
 
 def test_simulator_and_rules_validation_errors() -> None:
@@ -157,7 +131,6 @@ def test_forest_fire_biome_flammability() -> None:
     grid.cells.fill(ForestFireRule.TREE)
     grid.cells[0, 0] = ForestFireRule.BURNING
 
-    # Biome 0 is non-flammable (0.0), biome 3 is highly flammable (1.0).
     biome_map = np.array([[0, 3], [0, 3]], dtype=np.int64)
     flammability = {0: 0.0, 3: 1.0}
 
@@ -170,10 +143,38 @@ def test_forest_fire_biome_flammability() -> None:
         seed=42,
     )
     next_grid = rule.step(grid)
-    # Cell (0, 1) has biome 3 and neighbor (0, 0) burning -> should ignite.
     assert int(next_grid.cells[0, 1]) == ForestFireRule.BURNING
-    # Cell (1, 0) has biome 0 (0.0 flammability) -> must not ignite.
     assert int(next_grid.cells[1, 0]) == ForestFireRule.TREE
+
+
+def test_climate_fields_monotonicity_and_biomes() -> None:
+    """Verify temperature monotonicity with elevation and biome classification contract."""
+    heights = np.linspace(0.0, 0.9, 10, dtype=np.float64).reshape(1, 10)
+    temps = temperature_field(
+        heights,
+        latitude_weight=0.0,
+        altitude_weight=0.8,
+        noise_amplitude=0.0,
+        seed=42,
+    )
+    assert temps.shape == (1, 10)
+    assert temps.dtype == np.float64
+    assert np.all((temps >= 0.0) & (temps <= 1.0))
+    assert np.all(np.diff(temps[0]) <= 0.0)
+
+    water = np.zeros((1, 10), dtype=bool)
+    water[0, 0] = True
+    moist = moisture_field(heights, water, seed=42)
+    assert moist.shape == (1, 10)
+    assert moist.dtype == np.float64
+    assert np.all((moist >= 0.0) & (moist <= 1.0))
+
+    biomes = classify_biomes(heights, temps, moist, water)
+    assert biomes.shape == (1, 10)
+    assert np.issubdtype(biomes.dtype, np.integer)
+    assert int(biomes[0, 0]) == 0
+    assert BIOME_LEGEND[0] == "ocean"
+    assert set(np.unique(biomes)).issubset(set(BIOME_LEGEND.keys()))
 
 
 def test_climate_validation_errors() -> None:
