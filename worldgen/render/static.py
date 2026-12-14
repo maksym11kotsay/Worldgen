@@ -14,7 +14,8 @@ from PIL import Image
 from ..core import World, validate_field, validate_int, validate_number
 from .colormaps import apply_colormap, biome_palette, palette_to_lut, terrain_colors
 
-__all__ = ["hillshade", "shade_rgb", "render_field", "render_world", "to_image", "save_image"]
+__all__ = ["hillshade", "shade_rgb", "render_field", "render_world", "to_image", "save_image",
+           "plot_comparison", "save_figure", "relief_image"]
 
 PANELS = ("biome", "height", "temperature", "moisture", "water")
 
@@ -338,4 +339,200 @@ def save_image(array: np.ndarray, path: Union[str, Path], scale: int = 1) -> Pat
         raise TypeError(f"path must be a string or Path, got {type(path).__name__}")
     path = Path(path)
     to_image(array, scale).save(path)
+    return path
+
+
+def relief_image(field: np.ndarray) -> np.ndarray:
+    """Draw a height array as a shaded relief picture (no sea).
+
+    The array is min-max normalised, coloured with the land gradient and lit
+    from the north-west, so valleys and ridges are easy to see.
+
+    Parameters
+    ----------
+    field : numpy.ndarray
+        2D array of heights (any finite values, e.g. metres).
+
+    Returns
+    -------
+    numpy.ndarray
+        ``uint8`` image of shape ``(H, W, 3)``.
+
+    Raises
+    ------
+    TypeError
+        If ``field`` is not a numeric ndarray.
+    ValueError
+        If ``field`` is not 2D or contains NaN/inf.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> relief_image(np.arange(16.0).reshape(4, 4)).shape
+    (4, 4, 3)
+    """
+    if not isinstance(field, np.ndarray) or field.dtype.kind not in "fiu":
+        raise TypeError("field must be a numeric numpy array")
+    if field.ndim != 2:
+        raise ValueError(f"field must be 2D, got {field.ndim}D")
+    if not np.isfinite(field).all():
+        raise ValueError("field contains NaN or inf")
+    field = field.astype(np.float64)
+    low, high = float(field.min()), float(field.max())
+    unit = (field - low) / (high - low) if high > low else np.zeros_like(field)
+    return shade_rgb(terrain_colors(unit, 0.0), unit, strength=1.2, z_factor=40.0)
+
+
+def plot_comparison(
+    real: np.ndarray,
+    generated: np.ndarray,
+    *,
+    titles: tuple[str, str] = ("Real terrain", "Generated terrain"),
+    bins: int = 20,
+):
+    """Draw a real and a generated terrain side by side with their statistics.
+
+    The figure has two rows: both maps and the elevation histograms on top; the
+    slope distributions, the radial power spectra and a table of metric
+    differences (from :func:`worldgen.analysis.compare.compare_terrains`) below.
+    Both terrains are min-max normalised, so only their *shape* is compared.
+
+    Parameters
+    ----------
+    real, generated : numpy.ndarray
+        2D height arrays of the same shape (any finite values).
+    titles : tuple of str, optional
+        Labels of the two terrains.
+    bins : int, optional
+        Number of histogram bins.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        The figure; show it with ``plt.show()`` or save it with :func:`save_figure`.
+
+    Raises
+    ------
+    TypeError
+        If an argument has the wrong type.
+    ValueError
+        If the arrays are not 2D, differ in shape, contain NaN/inf, or are so small
+        or flat (constant) that the statistics cannot be computed.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> rng = np.random.default_rng(0)
+    >>> fig = plot_comparison(rng.random((32, 32)), rng.random((32, 32)))
+    >>> len(fig.axes)
+    6
+    >>> import matplotlib.pyplot as plt; plt.close(fig)
+    """
+    from matplotlib import pyplot as plt
+
+    from ..analysis import elevation_histogram, power_spectrum, slope_distribution, slope_map
+    from ..analysis.compare import compare_terrains
+
+    arrays = []
+    for name, array in (("real", real), ("generated", generated)):
+        if not isinstance(array, np.ndarray):
+            raise TypeError(f"{name} must be a numpy array, got {type(array).__name__}")
+        if array.ndim != 2:
+            raise ValueError(f"{name} must be 2D, got {array.ndim}D")
+        if not np.isfinite(array).all():
+            raise ValueError(f"{name} contains NaN or inf")
+        arrays.append(array.astype(np.float64))
+    if arrays[0].shape != arrays[1].shape:
+        raise ValueError(f"shapes differ: {arrays[0].shape} vs {arrays[1].shape}")
+    if not (isinstance(titles, (tuple, list)) and len(titles) == 2 and all(isinstance(t, str) for t in titles)):
+        raise TypeError("titles must be a pair of strings")
+    bins = validate_int(bins, "bins", minimum=2)
+
+    unit = []
+    for array in arrays:
+        low, high = array.min(), array.max()
+        unit.append((array - low) / (high - low) if high > low else np.zeros_like(array))
+    colors = ("#2b6cb0", "#dd6b20")
+    # Common slope range (99th percentile), so steep terrain is not lumped into the last bin.
+    max_slope = float(max(np.percentile(slope_map(f), 99) for f in unit)) or 0.05
+
+    fig, axes = plt.subplots(2, 3, figsize=(14, 8.5))
+    for ax, array, title in zip(axes[0, :2], arrays, titles):
+        ax.imshow(relief_image(array))
+        ax.set_title(title)
+        ax.axis("off")
+
+    for field, label, color in zip(unit, titles, colors):
+        freq, edges = elevation_histogram(field, bins)
+        axes[0, 2].stairs(freq, edges, label=label, color=color, linewidth=1.8)
+        freq, edges = slope_distribution(field, bins, max_slope)
+        axes[1, 0].stairs(freq, edges, label=label, color=color, linewidth=1.8)
+        f, power = power_spectrum(field)
+        axes[1, 1].loglog(f, power, label=label, color=color, linewidth=1.8)
+    axes[0, 2].set(title="Elevation histogram", xlabel="normalised height", ylabel="share of cells")
+    axes[1, 0].set(title="Slope distribution", xlabel="slope magnitude", ylabel="share of cells")
+    axes[1, 1].set(title="Radial power spectrum", xlabel="frequency (cycles / cell)", ylabel="power")
+    for ax in (axes[0, 2], axes[1, 0], axes[1, 1]):
+        ax.legend()
+        ax.grid(alpha=0.3)
+
+    table = compare_terrains(arrays[0], arrays[1], bins=bins)
+    cells = [[name] + ["-" if np.isnan(v) else f"{v:.3g}" for v in row]
+             for name, row in zip(table.index, table[["real", "generated", "abs_diff"]].to_numpy())]
+    ax = axes[1, 2]
+    ax.axis("off")
+    shown = ax.table(cellText=cells, colLabels=["metric", "real", "generated", "|diff|"], loc="center")
+    shown.auto_set_font_size(False)
+    shown.set_fontsize(8)
+    shown.scale(1.0, 1.35)
+    ax.set_title("Metric differences")
+    fig.tight_layout()
+    return fig
+
+
+def save_figure(fig, path: Union[str, Path], dpi: int = 120) -> Path:
+    """Save a matplotlib figure to an image file and close it.
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure
+        Figure to save.
+    path : str or pathlib.Path
+        Destination file (``.png`` recommended).
+    dpi : int, optional
+        Resolution in dots per inch, ``>= 20``.
+
+    Returns
+    -------
+    pathlib.Path
+        The written path.
+
+    Raises
+    ------
+    TypeError
+        If ``fig`` is not a figure or ``path`` has the wrong type.
+    ValueError
+        If ``dpi`` is out of range.
+    OSError
+        If the file cannot be written.
+
+    Examples
+    --------
+    >>> import numpy as np, tempfile, os
+    >>> rng = np.random.default_rng(0)
+    >>> fig = plot_comparison(rng.random((32, 32)), rng.random((32, 32)))
+    >>> save_figure(fig, os.path.join(tempfile.mkdtemp(), "c.png")).suffix
+    '.png'
+    """
+    from matplotlib import pyplot as plt
+    from matplotlib.figure import Figure
+
+    if not isinstance(fig, Figure):
+        raise TypeError(f"fig must be a matplotlib Figure, got {type(fig).__name__}")
+    if not isinstance(path, (str, Path)):
+        raise TypeError(f"path must be a string or Path, got {type(path).__name__}")
+    dpi = validate_int(dpi, "dpi", minimum=20)
+    path = Path(path)
+    fig.savefig(path, dpi=dpi)
+    plt.close(fig)
     return path
